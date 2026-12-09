@@ -2652,7 +2652,7 @@ void CoreWrapper::process(
 		{
 			timeRtabmap = timer.ticks();
 		}
-		RCLCPP_INFO(this->get_logger(), "rtabmap (%d): Rate=%.2fs, Limit=%.3fs, Conversion=%.4fs, RTAB-Map=%.4fs, Maps update=%.4fs pub=%.4fs delay=%.4fs (local map=%d, WM=%d)",
+		const std::string timing = uFormat("rtabmap (%d): Rate=%.2fs, Limit=%.3fs, Conversion=%.4fs, RTAB-Map=%.4fs, Maps update=%.4fs pub=%.4fs delay=%.4fs (local map=%d, WM=%d)",
 				rtabmap_.getLastLocationId(),
 				rate_>0?1.0f/rate_:0,
 				rtabmap_.getTimeThreshold()/1000.0f,
@@ -2663,6 +2663,19 @@ void CoreWrapper::process(
 				(now() - stamp).seconds(),
 				(int)rtabmap_.getLocalOptimizedPoses().size(),
 				rtabmap_.getWMSize()+rtabmap_.getSTMSize());
+
+		// The timing line is printed on every update. Show it only when an update takes
+		// longer than the detection period, because rtabmap then falls behind its input.
+		const bool fallingBehind = rate_ > 0 && timeMsgConversion+timeRtabmap+timeUpdateMaps+timePublishMaps > 1.0f/rate_;
+		if(fallingBehind)
+		{
+			RCLCPP_WARN(this->get_logger(), "%s", timing.c_str());
+		}
+		else
+		{
+			RCLCPP_DEBUG(this->get_logger(), "%s", timing.c_str());
+		}
+
 		rtabmapROSStats_.insert(std::make_pair(std::string("RtabmapROS/HasSubscribers/"), mapsManager_.hasSubscribers()?1:0));
 		rtabmapROSStats_.insert(std::make_pair(std::string("RtabmapROS/TimeMsgConversion/ms"), timeMsgConversion*1000.0f));
 		rtabmapROSStats_.insert(std::make_pair(std::string("RtabmapROS/TimeRtabmap/ms"), timeRtabmap*1000.0f));
