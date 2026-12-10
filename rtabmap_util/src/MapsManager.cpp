@@ -147,8 +147,6 @@ void MapsManager::init(rclcpp::Node & node, const std::string & name, bool)
 	latched_.insert(std::make_pair((void*)&gridMapPub_, false));
 	gridProbMapPub_ = node.create_publisher<nav_msgs::msg::OccupancyGrid>("grid_prob_map", rclcpp::QoS(1).reliable().durability(latching_?RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL:RMW_QOS_POLICY_DURABILITY_VOLATILE), pubOptions);
 	latched_.insert(std::make_pair((void*)&gridProbMapPub_, false));
-	lastSeenPub_ = node.create_publisher<rtabmap_msgs::msg::LastSeenGrid>("map/last_seen", rclcpp::QoS(1).reliable().durability(latching_?RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL:RMW_QOS_POLICY_DURABILITY_VOLATILE), pubOptions);
-	latched_.insert(std::make_pair((void*)&lastSeenPub_, false));
 	cloudMapPub_ = node.create_publisher<sensor_msgs::msg::PointCloud2>("cloud_map", rclcpp::QoS(1).reliable().durability(latching_?RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL:RMW_QOS_POLICY_DURABILITY_VOLATILE), pubOptions);
 	latched_.insert(std::make_pair((void*)&cloudMapPub_, false));
 	cloudObstaclesPub_ = node.create_publisher<sensor_msgs::msg::PointCloud2>("cloud_obstacles", rclcpp::QoS(1).reliable().durability(latching_?RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL:RMW_QOS_POLICY_DURABILITY_VOLATILE), pubOptions);
@@ -263,7 +261,6 @@ void MapsManager::setParameters(const rtabmap::ParametersMap & parameters)
 	parameters_ = parameters;
 	delete occupancyGrid_;
 	occupancyGrid_ = new OccupancyGrid(&localMaps_, parameters_);
-	liveStamps_ = cv::Mat();
 	localMapMaker_->parseParameters(parameters_);
 
 #ifdef RTABMAP_OCTOMAP
@@ -291,7 +288,6 @@ void MapsManager::set2DMap(
 		return;
 	}
 	occupancyGrid_->setMap(map, xMin, yMin, cellSize, poses);
-	liveStamps_ = cv::Mat();
 	//update cache in case the map should be updated
 	if(memory && 
 		uStrNumCmp(memory->getDatabaseVersion(), "0.11.10")>=0 && // versions 0.11.10+ have local grids saved in db
@@ -339,9 +335,6 @@ void MapsManager::clear()
 	groundClouds_.clear();
 	obstacleClouds_.clear();
 	occupancyGrid_->clear();
-	nodeStamps_.clear();
-	liveCells_.clear();
-	liveStamps_ = cv::Mat();
 
 #ifdef RTABMAP_OCTOMAP
 	octomap_->clear();
@@ -363,8 +356,7 @@ bool MapsManager::hasSubscribers() const
 			cloudObstaclesPub_->get_subscription_count() != 0 ||
 			cloudGroundPub_->get_subscription_count() != 0 ||
 			gridMapPub_->get_subscription_count() != 0 ||
-			gridProbMapPub_->get_subscription_count() != 0 ||
-			lastSeenPub_->get_subscription_count() != 0
+			gridProbMapPub_->get_subscription_count() != 0
 #ifdef RTABMAP_OCTOMAP
 			||
 #ifdef WITH_OCTOMAP_MSGS
@@ -392,8 +384,7 @@ bool MapsManager::isMapUpdated() const
 	// changed.
 	return gridUpdated_ ||
 			(gridMapPub_->get_subscription_count() == 0 &&
-			 gridProbMapPub_->get_subscription_count() == 0 &&
-			 lastSeenPub_->get_subscription_count() == 0);
+			 gridProbMapPub_->get_subscription_count() == 0);
 }
 
 std::map<int, Transform> MapsManager::getFilteredPoses(const std::map<int, Transform> & poses)
@@ -438,8 +429,7 @@ std::map<int, rtabmap::Transform> MapsManager::updateMapCaches(
 #endif
 
 		updateGrid = gridMapPub_->get_subscription_count() != 0 ||
-				gridProbMapPub_->get_subscription_count() != 0 ||
-				lastSeenPub_->get_subscription_count() != 0;
+				gridProbMapPub_->get_subscription_count() != 0;
 
 		updateGridCache = updateOctomap || updateGrid || updateElevation ||
 				cloudMapPub_->get_subscription_count() != 0 ||
@@ -676,37 +666,7 @@ std::map<int, rtabmap::Transform> MapsManager::updateMapCaches(
 
 		if(updateGrid)
 		{
-			if(occupancyGrid_->fullUpdateNeeded(filteredPoses))
-			{
-				// the grid is re-assembled from the nodes only: the cells the live frame saw are gone
-				liveStamps_ = cv::Mat();
-			}
 			gridUpdated_ = occupancyGrid_->update(filteredPoses);
-		}
-		liveCells_.clear();
-		if(lastSeenPub_->get_subscription_count() != 0)
-		{
-			rememberStamps(filteredPoses, memory, signatures);
-			// map_always_update keeps the live frame (node 0) in the grid, but the grid records only
-			// real nodes (> 0) per cell, so the cells it sees would keep the time of the last keyframe
-			// that saw them. Its grid (cached as -1) is dropped below, so its cells are kept here for
-			// publishLastSeen() to stamp with the update's time.
-			const std::map<int, Transform>::const_iterator live = filteredPoses.find(0);
-			const std::map<int, LocalGrid>::const_iterator liveGrid = localMaps_.find(-1);
-			if(live != filteredPoses.end() && liveGrid != localMaps_.end())
-			{
-				for(const cv::Mat * cells : {&liveGrid->second.groundCells, &liveGrid->second.obstacleCells, &liveGrid->second.emptyCells})
-				{
-					// as OccupancyGrid::assemble(): 2 and 5 channels are 2D cells, the others carry their z
-					const bool is3D = cells->channels() != 2 && cells->channels() != 5;
-					for(int i=0; i<cells->cols; ++i)
-					{
-						const float * p = cells->ptr<float>(0, i);
-						const cv::Point3f pt = util3d::transformPoint(cv::Point3f(p[0], p[1], is3D?p[2]:0.0f), live->second);
-						liveCells_.push_back(cv::Point2f(pt.x, pt.y));
-					}
-				}
-			}
 		}
 
 #ifdef RTABMAP_OCTOMAP
@@ -1460,7 +1420,6 @@ void MapsManager::publishMaps(
 	{
 		latched_.at(&gridProbMapPub_) = false;
 	}
-	publishLastSeen(stamp, mapFrameId);
 #if defined(WITH_GRID_MAP_ROS) and defined(RTABMAP_GRIDMAP)
 	if( elevationMapUpdated_ ||
 		!latching_ ||
@@ -1496,138 +1455,6 @@ void MapsManager::publishMaps(
 		}
 		localMaps_.clear();
 	}
-}
-
-void MapsManager::rememberStamps(
-		const std::map<int, rtabmap::Transform> & poses,
-		const rtabmap::Memory * memory,
-		const std::map<int, rtabmap::Signature> & signatures)
-{
-	for(std::map<int, rtabmap::Transform>::const_iterator iter=poses.lower_bound(1); iter!=poses.end(); ++iter)
-	{
-		if(uContains(nodeStamps_, iter->first))
-		{
-			continue;
-		}
-		std::map<int, rtabmap::Signature>::const_iterator signature = signatures.find(iter->first);
-		if(signature != signatures.end())
-		{
-			nodeStamps_.insert(std::make_pair(iter->first, signature->second.getStamp()));
-			continue;
-		}
-		Transform odomPose, groundTruth;
-		int mapId, weight;
-		std::string label;
-		double stamp = 0.0;
-		std::vector<float> velocity;
-		GPS gps;
-		EnvSensors sensors;
-		if(memory && memory->getNodeInfo(iter->first, odomPose, mapId, weight, label, stamp, groundTruth, velocity, gps, sensors, true))
-		{
-			nodeStamps_.insert(std::make_pair(iter->first, stamp));
-		}
-	}
-}
-
-namespace {
-
-/// `nodes` (`CV_32SC1` node ids from xMin, yMin) on the grid's cells, row-major from its
-/// origin, as those nodes' stamps (NaN: no node).
-std::vector<double> lastSeen(const cv::Mat & nodes, float xMin, float yMin, const cv::Size & gridSize, float gridXMin, float gridYMin, float cellSize, const std::map<int, double> & stamps)
-{
-	std::vector<double> out(gridSize.area(), std::numeric_limits<double>::quiet_NaN());
-	if(nodes.empty())
-	{
-		return out;
-	}
-	const cv::Point offset((int)std::round((xMin - gridXMin) / cellSize), (int)std::round((yMin - gridYMin) / cellSize));
-	const cv::Rect overlap = cv::Rect(offset, nodes.size()) & cv::Rect(cv::Point(), gridSize);
-	for(int row=overlap.y; row<overlap.y+overlap.height; ++row)
-	{
-		for(int col=overlap.x; col<overlap.x+overlap.width; ++col)
-		{
-			std::map<int, double>::const_iterator stamp = stamps.find(nodes.at<int>(row-offset.y, col-offset.x));
-			if(stamp != stamps.end())
-			{
-				out[row*gridSize.width + col] = stamp->second;
-			}
-		}
-	}
-	return out;
-}
-
-} // namespace
-
-void MapsManager::publishLastSeen(const rclcpp::Time & stamp, const std::string & mapFrameId)
-{
-	if(lastSeenPub_->get_subscription_count() == 0)
-	{
-		latched_.at(&lastSeenPub_) = false;
-		liveCells_.clear();
-		liveStamps_ = cv::Mat(); // not kept up to date without a subscriber
-		return;
-	}
-	if(!gridUpdated_ && latching_ && latched_.at(&lastSeenPub_))
-	{
-		return;
-	}
-	float xMin=0.0f, yMin=0.0f, cellSize = 0.05f;
-	const cv::Mat occupancy = this->getGridMap(xMin, yMin, cellSize);
-	if(occupancy.empty())
-	{
-		return;
-	}
-	// on map's cells, with map's header and info
-	rtabmap_msgs::msg::LastSeenGrid msg;
-	msg.header.frame_id = mapFrameId;
-	msg.header.stamp = stamp;
-	msg.info.resolution = cellSize;
-	msg.info.width = occupancy.cols;
-	msg.info.height = occupancy.rows;
-	msg.info.origin.position.x = xMin;
-	msg.info.origin.position.y = yMin;
-	msg.info.origin.orientation.w = 1.0;
-	float nodesXMin=0.0f, nodesYMin=0.0f;
-	const cv::Mat nodes = occupancyGrid_->getLastNodeMap(nodesXMin, nodesYMin);
-	msg.last_seen = lastSeen(nodes, nodesXMin, nodesYMin, occupancy.size(), xMin, yMin, cellSize, nodeStamps_);
-	// the cells the live frame saw keep the update's stamp until the grid is re-assembled, so that
-	// they do not go back to an older node's stamp once the live frame stops seeing them
-	if(!liveCells_.empty() || !liveStamps_.empty())
-	{
-		if(liveStamps_.size() != occupancy.size() || liveStampsOrigin_ != cv::Point2f(xMin, yMin))
-		{
-			// the map grew: move the stamps to its new origin
-			cv::Mat moved(occupancy.size(), CV_64FC1, cv::Scalar(std::numeric_limits<double>::quiet_NaN()));
-			if(!liveStamps_.empty())
-			{
-				const cv::Point offset((int)std::round((liveStampsOrigin_.x - xMin) / cellSize), (int)std::round((liveStampsOrigin_.y - yMin) / cellSize));
-				const cv::Rect overlap = cv::Rect(offset, liveStamps_.size()) & cv::Rect(cv::Point(), occupancy.size());
-				liveStamps_(overlap - offset).copyTo(moved(overlap));
-			}
-			liveStamps_ = moved;
-			liveStampsOrigin_ = cv::Point2f(xMin, yMin);
-		}
-		for(const cv::Point2f & cell : liveCells_)
-		{
-			const int col = (cell.x - xMin) / cellSize;
-			const int row = (cell.y - yMin) / cellSize;
-			if(col >= 0 && row >= 0 && col < occupancy.cols && row < occupancy.rows)
-			{
-				liveStamps_.at<double>(row, col) = stamp.seconds();
-			}
-		}
-		liveCells_.clear(); // seen on the update only, not on a later publication without one
-		const double * live = liveStamps_.ptr<double>();
-		for(size_t i=0; i<msg.last_seen.size(); ++i)
-		{
-			if(std::isnan(msg.last_seen[i]) || live[i] > msg.last_seen[i])
-			{
-				msg.last_seen[i] = live[i];
-			}
-		}
-	}
-	lastSeenPub_->publish(msg);
-	latched_.at(&lastSeenPub_) = true;
 }
 
 cv::Mat MapsManager::getGridMap(
