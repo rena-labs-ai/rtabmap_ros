@@ -37,7 +37,6 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <nav_msgs/msg/occupancy_grid.hpp>
-#include <rtabmap_msgs/msg/last_seen_grid.hpp>
 
 #if defined(WITH_OCTOMAP_MSGS) and defined(RTABMAP_OCTOMAP)
 #include <octomap_msgs/msg/octomap.hpp>
@@ -252,17 +251,6 @@ private:
 	rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr cloudObstaclesPub_;
 	rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr gridMapPub_;
 	rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr gridProbMapPub_;
-	/// map/last_seen: when each cell of map was last observed (publishLastSeen()).
-	rclcpp::Publisher<rtabmap_msgs::msg::LastSeenGrid>::SharedPtr lastSeenPub_;
-	std::map<int, double> nodeStamps_; ///< stamps of the nodes the cells were last observed by
-	std::vector<cv::Point2f> liveCells_; ///< map-frame cells the live frame (node 0) saw on the last update
-	cv::Mat liveStamps_; ///< CV_64FC1 on the cells of the last map/last_seen: when the live frame last saw each (NaN: not since the grid was assembled)
-	cv::Point2f liveStampsOrigin_; ///< map-frame origin (xMin, yMin) of liveStamps_
-	void rememberStamps(
-			const std::map<int, rtabmap::Transform> & poses,
-			const rtabmap::Memory * memory,
-			const std::map<int, rtabmap::Signature> & signatures);
-	void publishLastSeen(const rclcpp::Time & stamp, const std::string & mapFrameId);
 #ifdef RTABMAP_OCTOMAP
 #ifdef WITH_OCTOMAP_MSGS
 	rclcpp::Publisher<octomap_msgs::msg::Octomap>::SharedPtr octoMapPubBin_;
